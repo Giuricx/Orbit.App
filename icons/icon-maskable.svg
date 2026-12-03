@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="ORBIT">
+  <defs>
+    <radialGradient id="glowM" cx="50%" cy="34%" r="72%">
+      <stop offset="0%" stop-color="#7c4ce8" stop-opacity=".55"/>
+      <stop offset="55%" stop-color="#2a1746" stop-opacity=".5"/>
+      <stop offset="100%" stop-color="#0a0a10" stop-opacity="1"/>
+    </radialGradient>
+    <linearGradient id="ringM" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#efe8ff"/>
+      <stop offset="45%" stop-color="#a78bfa"/>
+      <stop offset="100%" stop-color="#6d3fe0"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="#08080d"/>
+  <rect width="512" height="512" fill="url(#glowM)"/>
+  <g transform="translate(256 258) rotate(-26)">
+    <ellipse rx="118" ry="48" fill="none" stroke="#a78bfa" stroke-opacity=".22" stroke-width="16"/>
+    <ellipse rx="118" ry="48" fill="none" stroke="url(#ringM)" stroke-width="10"/>
+  </g>
+  <circle cx="256" cy="258" r="37" fill="#a78bfa" opacity=".16"/>
+  <circle cx="256" cy="258" r="23" fill="#f4efff"/>
+  <circle cx="324" cy="191" r="12" fill="#dcd0ff"/>
+  <circle cx="324" cy="191" r="19" fill="#c4b5fd" opacity=".18"/>
+</svg>

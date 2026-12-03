@@ -1,0 +1,18 @@
+{
+  // Local-only preview of the ORBIT worker (assets + sync API with a local D1).
+  "name": "orbit-local",
+  "main": "worker/index.js",
+  "compatibility_date": "2025-09-01",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "orbit-local",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ]
+}

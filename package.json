@@ -1,0 +1,17 @@
+{
+  "name": "orbit",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "ORBIT — personal achievement system",
+  "license": "MIT",
+  "keywords": ["pwa", "achievements", "gamification", "indexeddb", "cloudflare-workers"],
+  "scripts": {
+    "dev": "python3 -m http.server 3000",
+    "build": "rm -rf dist && mkdir -p dist && cp index.html styles.css manifest.webmanifest _headers dist/ && cp -r js icons dist/",
+    "preview:worker": "wrangler dev --config wrangler.local.jsonc --port 8787"
+  },
+  "devDependencies": {
+    "wrangler": "^4.42.0"
+  }
+}
