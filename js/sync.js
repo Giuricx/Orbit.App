@@ -186,6 +186,7 @@ function friendlyError(err) {
       : 'Sync is busy — it will try again shortly.';
   }
   if (reason === 'sync_unavailable') return 'Sync is not available right now.';
+  if (reason === 'unauthorized') return 'Sign in again to sync. Your progress is still saved on this device.';
   if (reason === 'conflict') return 'Another device is syncing — it will try again shortly.';
   if (reason === 'invalid_code') return 'That sync code is not valid.';
   if (reason === 'wrong_code') return 'That code cannot open this sync space.';
