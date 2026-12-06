@@ -14,11 +14,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { storage } from './support/dom.mjs';
-import { fakeD1, sampleState, recordKey } from './support/fake-d1.mjs';
+import { fakeD1, sampleState, recordKey, ownedKey } from './support/fake-d1.mjs';
 import { __setState, __state } from './support/fake-store.mjs';
 import { syncId, normalizeCode, newSalt, deriveKey, sealPayload } from '../js/sync-crypto.js';
-import worker from '../worker/index.js';
-import { TEST_PASS, gateCookie } from './support/gate.mjs';
+import { testApp, APP_ORIGIN } from './support/auth.mjs';
 
 const CODE = 'ABCD-EFGH-JKMN-PQRS';
 const OTHER_CODE = 'WXYZ-2345-6789-ABCD';
@@ -32,16 +31,18 @@ function device() {
   return import(`../js/sync.js?device=${loads}`);
 }
 
-/* The app is behind the access gate, so the test browser carries the cookie a
-   real one would hold after unlocking. */
+/* Sync needs a signed-in account, so the test browser sends the session the
+   Worker sees. Same request shape a real page produces: same origin, JSON. */
 function installFetch(db) {
+  const app = testApp();
   globalThis.fetch = async (url, init) => {
-    const target = new URL(String(url), 'https://orbit.test');
+    const target = new URL(String(url), APP_ORIGIN);
     const headers = new Headers(init && init.headers);
-    headers.set('cookie', await gateCookie());
-    return worker.fetch(new Request(target, { ...init, headers }), {
+    headers.set('x-test-user', 'user-a');
+    headers.set('origin', APP_ORIGIN);
+    return app.fetch(new Request(target, { ...init, headers }), {
       DB: db,
-      ORBIT_PASS: TEST_PASS,
+      APP_ORIGIN,
       ASSETS: { fetch: () => new Response('asset') },
     });
   };
@@ -63,8 +64,9 @@ test('a new sync space sends only sealed data and stores no readable code', asyn
   const code = A.generateCode();
   await A.enableSync(code);
 
-  /* The row is addressed by the server's hash of the lookup id. */
-  const id = await recordKey(await syncId(code));
+  /* The row is addressed by the server's hash of the lookup id, scoped to the
+     signed-in account. */
+  const id = await ownedKey('user-a', await syncId(code));
   assert.equal(db.syncRows.has(id), true);
   const stored = db.syncRows.get(id).payload;
   assert.equal(stored.includes('half marathon'), false);
@@ -93,7 +95,7 @@ test('the sealed code opens again on the next visit', async () => {
   assert.equal(normalizeCode(reloaded.getSyncCode()), normalizeCode(code));
 
   /* Nothing changed, so a sync is a no-op and does not bump the revision. */
-  const rowKey = await recordKey(await syncId(code));
+  const rowKey = await ownedKey('user-a', await syncId(code));
   const before = db.syncRows.get(rowKey).rev;
   await reloaded.syncNow();
   assert.equal(db.syncRows.get(rowKey).rev, before);
@@ -153,8 +155,10 @@ test('a space that cannot be decrypted is left untouched', async () => {
   const foreign = await sealPayload(sampleState('Someone else'), await deriveKey(OTHER_CODE, salt, 210000), {
     salt, iterations: 210000,
   });
-  const id = await recordKey(await syncId(CODE));
-  db.syncRows.set(id, { payload: JSON.stringify(foreign), rev: 3, updated_at: '2026-01-01T00:00:00.000Z' });
+  const id = await ownedKey('user-a', await syncId(CODE));
+  db.syncRows.set(id, {
+    payload: JSON.stringify(foreign), rev: 3, updated_at: '2026-01-01T00:00:00.000Z', owner_id: 'user-a',
+  });
 
   storage.clear();
   __setState(sampleState('Mine'));
@@ -186,7 +190,7 @@ test('a space written before encryption is migrated and the plaintext copy delet
   const E = await device();
   await E.enableSync(CODE);
 
-  const id = await recordKey(await syncId(CODE));
+  const id = await ownedKey('user-a', await syncId(CODE));
   assert.equal(db.syncRows.has(legacyKey), false, 'the readable copy is gone');
   assert.equal(db.syncRows.size, 1);
   assert.equal(db.syncRows.has(id), true);
