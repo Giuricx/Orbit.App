@@ -360,6 +360,12 @@ function landingPage(returnTo, accounts = null) {
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#0b0d10">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="ORBIT">
 <meta name="description" content="ORBIT is a small, private achievement system: define your own challenges, earn XP for finishing them, and keep everything encrypted on your device.">
 <title>ORBIT — Personal Achievement System</title>
 <style>
@@ -610,6 +616,15 @@ function safeNext(value) {
   return text;
 }
 
+/* The manifest and the icons describe ORBIT itself, not the person using it.
+   A browser fetches them while a page loads, and a phone fetches them again
+   when someone adds the app to the home screen, so they are readable before any
+   session exists. Nothing personal is served here, and only reads: the rest of
+   the shell stays behind the session. */
+function isPublicAsset(pathname) {
+  return pathname === '/manifest.webmanifest' || pathname.startsWith('/icons/');
+}
+
 /* `auth` is the @freebuff/auth instance. It owns the /auth/freebuff routes and
    the session cookie; this module only asks it who the visitor is. `accounts`
    (WorkOS AuthKit) is optional and, when configured, is asked first: it owns
@@ -651,6 +666,11 @@ export function createApp(auth, accounts = null) {
       const headers = new Headers(JSON_HEADERS);
       if (accounts && accounts.configured) headers.append('set-cookie', accounts.clearCookie());
       return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
+    }
+
+    /* Branding: the manifest and the icons, identical for everyone. */
+    if ((request.method === 'GET' || request.method === 'HEAD') && isPublicAsset(url.pathname)) {
+      return env.ASSETS.fetch(request);
     }
 
     /* Someone leaving for good: erase every row this account owns. The account
