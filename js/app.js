@@ -1,7 +1,7 @@
 /* ORBIT — shell: navigation, routing and global interactions. */
 
 import { getState, subscribe, totalXP, levelInfo } from './store.js';
-import { initSync } from './sync.js';
+import { initSync, hydrateSync } from './sync.js';
 import { requireUnlock } from './lock.js';
 import { initAutoLock } from './autolock.js';
 import { icon } from './icons.js';
@@ -131,6 +131,9 @@ async function boot() {
   if (!location.hash) history.replaceState(null, '', '#/dashboard');
   const unlocked = await requireUnlock();
   if (!unlocked) return;
+  /* The sync code is sealed with the vault key, so it can only be read once
+     the vault is open — and before the first render, so Settings shows it. */
+  await hydrateSync();
   renderRoute(false);
   initSync();
   /* After an auto-lock the app repaints from the freshly decrypted vault. */

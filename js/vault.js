@@ -357,6 +357,36 @@ export async function lockVault() {
   return true;
 }
 
+/* ------------------------------ small secrets ------------------------------ */
+
+/* Some session secrets (the sync code) are kept on disk too. They are sealed
+   with the vault key, so disk storage never holds them in clear. The vault key
+   is derived from the same password and salt at every unlock, so a sealed
+   secret still opens after a lock and unlock cycle. */
+export async function sealSecret(text) {
+  if (!sessionKey) throw withReason('vault_locked');
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, tagLength: 128 },
+    sessionKey,
+    encoder.encode(String(text)),
+  );
+  return { v: 1, iv: bytesToBase64(iv), data: bytesToBase64(new Uint8Array(ciphertext)) };
+}
+
+export async function openSecret(sealed) {
+  if (!sessionKey) throw withReason('vault_locked');
+  if (!sealed || typeof sealed.iv !== 'string' || typeof sealed.data !== 'string') {
+    throw withReason('secret_damaged');
+  }
+  const plaintext = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: base64ToBytes(sealed.iv), tagLength: 128 },
+    sessionKey,
+    base64ToBytes(sealed.data),
+  );
+  return decoder.decode(plaintext);
+}
+
 /* A sealed copy of the vault, for keeping outside this browser. */
 export async function encryptedBackupJSON() {
   let record = null;
