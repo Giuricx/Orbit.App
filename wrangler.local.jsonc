@@ -8,6 +8,10 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application"
   },
+  // Local-only passphrase for the access gate (never the real one).
+  "vars": {
+    "ORBIT_PASS": "local-only-test-pass"
+  },
   "d1_databases": [
     {
       "binding": "DB",
