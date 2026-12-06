@@ -4,6 +4,83 @@ All notable changes to ORBIT are recorded here. The format is loosely based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] — 2026-12-05
+
+Lock a device that was already unlocked.
+
+### Added
+
+- **Sign out of this device.** A new row in Settings → Security posts to `/__gate/logout`; the Worker
+  answers `303` to `/` and expires the `orbit_gate` cookie (`Max-Age=0`), so the next visit on that
+  device shows the access-password page instead of the app. A form navigation is used, so it works
+  even if the app script stops halfway through.
+- The endpoint is `POST` only (`405` otherwise), so a link or image on another site cannot lock a
+  device out of the app.
+
+### Tests
+
+- Two new cases in `test/gate.test.mjs`: signing out clears the cookie and the following visit gets
+  the unlock form, and a `GET` on the logout path changes nothing.
+
+## [1.2.0] — 2026-12-03
+
+Private deployment: the site is reachable only after entering a passphrase.
+
+### Added
+
+- **Access gate in the Worker.** Every request — HTML, JS, icons, `manifest.webmanifest` and
+  `/api/sync` — requires the `orbit_gate` cookie issued after the passphrase is submitted at
+  `/__gate`. Locked visitors get only the unlock form; asset requests get `401` and the sync API
+  answers `{ ok: false, error: 'unauthorized' }`. The passphrase is read from the `ORBIT_PASS`
+  secret, an unset secret fails closed with `503`, the cookie is `HttpOnly`/`Secure`/`SameSite=Lax`
+  and holds a SHA-256 derivative rather than the text, and wrong attempts are throttled per client.
+- **Gate tests** in `test/gate.test.mjs` (locked page, refused assets and API, wrong and right
+  password, forged cookie, unset secret, off-site redirect target).
+
+## [1.1.0] — 2026-12-03
+
+Security fix: sync payloads are encrypted on the device, as the README already claimed.
+
+### Fixed
+
+- **The sync snapshot travelled in clear.** `js/sync.js` uploaded the canonical payload as JSON and
+  `worker/index.js` stored that text in D1, so the host could read every challenge. The payload is
+  now sealed with AES-256-GCM before it leaves the device, with a key derived by
+  PBKDF2-HMAC-SHA-256 (310,000 iterations) from the sync code and a per-space salt carried in the
+  envelope. The Worker checks only the public envelope shape and refuses a plaintext write
+  (`unencrypted_payload`).
+- **The sync code reached the server in clear.** Requests used to send the raw code for the Worker
+  to hash, so anyone able to read a request or the database could derive the key. Clients now send
+  a lookup id — the SHA-256 of the code with a domain prefix — and the code itself never leaves the
+  device.
+- **The sync code was kept in clear in `localStorage`.** It is now sealed with the vault key
+  (`sealSecret` / `openSecret` in `js/vault.js`) and read back on the next unlock, before the first
+  render. A config saved by 1.0.0 is read once and rewritten sealed.
+- A snapshot that cannot be authenticated (wrong code, tampered copy) is refused and the stored
+  space is left untouched; a failed pull never pushes over the real data.
+
+### Changed
+
+- New `js/sync-crypto.js`: envelope format, code lookup id, seal/open helpers.
+- Payload cap raised to 460 KB to account for base64 expansion (about 330 KB of readable data).
+- Settings explains the “cannot open this sync space” case instead of a generic network error.
+- README and this changelog now describe what the code actually does.
+
+### Compatibility
+
+- Existing sync spaces keep working: the plaintext record is read once through its old address,
+  merged, replaced by a sealed copy and deleted on the server.
+- A device still running the 1.0.0 client cannot write any more (the API refuses plaintext); its
+  local progress is untouched.
+
+### Tests
+
+- New `test/` suite, run with `npm test`: 17 cases covering the envelope round-trip, tampering, a
+  wrong code, plaintext and malformed pushes, revision conflicts, a second device joining, the
+  one-time migration, and the client never writing the sync code in clear. The real Worker handler
+  runs against an in-memory D1, and the real sync client runs with only the browser store and vault
+  replaced.
+
 ## [1.0.0] — 2026-12-02
 
 First released version: the personal achievement system plus the full security-hardening pass

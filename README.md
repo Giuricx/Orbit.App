@@ -27,6 +27,14 @@ is optional and only needs a code you keep for yourself.
 
 ## Security model
 
+- **Private access gate.** The whole app is behind a passphrase: until it is entered the Worker
+  serves only the unlock form, and every asset request answers `401`. The passphrase lives only in
+  the `ORBIT_PASS` Worker secret; the cookie it issues (`HttpOnly`, `Secure`, `SameSite=Lax`, one
+  year) holds a SHA-256 derivative of it, never the text. The sync API is gated too, and a missing
+  secret fails closed with a `503` instead of serving the app. Repeated wrong attempts are
+  throttled per client (10 per minute). **Sign out of this device** in Settings → Security posts to
+  `/__gate/logout`, which expires the cookie, so a phone you unlocked and then handed over or put
+  away has to enter the passphrase again before it can open ORBIT.
 - **Encrypted vault.** Everything is stored in IndexedDB sealed with **AES-256-GCM**. The key is
   derived from your master password with **PBKDF2-HMAC-SHA-256**, with the iteration count
   calibrated on the device and clamped between 210,000 and 600,000. The key lives in memory
@@ -52,11 +60,21 @@ is optional and only needs a code you keep for yourself.
 Sync is off until you turn it on. A device generates a random code; another device types the
 same code and the two copies are merged.
 
-- The code is the only key. The server stores the snapshot under a SHA-256 hash of the code and
-  never sees the code itself.
-- Payloads are capped at 300 KB, writes use a revision number (optimistic concurrency with a
-  bounded retry and merge), and deletions are carried as tombstones so a sync cannot bring a
-  deleted challenge back.
+- **Sealed on the device.** The snapshot is encrypted with AES-256-GCM under a key derived from
+  the code with PBKDF2-HMAC-SHA-256 (310,000 iterations, with a salt fixed per sync space and
+  carried in the envelope). The server stores that envelope as it is: it holds no key, so it
+  cannot read a challenge title.
+- **The code never goes on the wire.** Requests carry a lookup id — a SHA-256 of the code with a
+  domain prefix — and the record is stored under a hash of that id. The code exists only on your
+  devices, where it is kept sealed with the vault key, so `localStorage` never holds it in clear.
+  A wrong code, or a copy that was tampered with, fails the authentication tag and is refused
+  without touching the stored space.
+- **One migration.** A snapshot written by 1.0.0, before payload encryption existed, is read once
+  through the old address, merged, replaced by a sealed copy and then deleted. The API refuses
+  any new plaintext write.
+- Envelopes are capped at 460 KB (about 330 KB of readable data), writes use a revision number
+  (optimistic concurrency with a bounded retry and merge), and deletions are carried as tombstones
+  so a sync cannot bring a deleted challenge back.
 - The API is rate limited per client and per code (60 and 40 requests per minute), answers `429`
   with `retry-after`, and the app shows a plain “Sync is busy — it will try again in Ns.” message.
 - Turning sync off leaves the local data untouched.
@@ -75,6 +93,7 @@ js/
   lock.js                  vault gate screens (create / unlock)
   autolock.js              idle timer and background lock
   sync.js                  optional cross-device sync client
+  sync-crypto.js           envelope format, code lookup id, AES-256-GCM seal/open
   ui.js                    shared UI helpers, modals, toasts, challenge flows
   charts.js                SVG donut / area chart / bars
   data.js                  categories, difficulties, levels, milestones, library
@@ -83,6 +102,7 @@ js/
 worker/index.js            static assets + sync API + security headers (Cloudflare Worker)
 sites.manifest.json        deployment manifest (Worker + static assets)
 wrangler.local.jsonc       local Worker config with local D1 binding
+test/                      Node test suite for sync (crypto, API, client, migration)
 ```
 
 ## Running it locally
@@ -113,6 +133,10 @@ same headers from `SECURITY_HEADERS` in `worker/index.js` — the two lists must
 Any static host can serve the app, but the sync API, the D1 database and the asset-level headers
 need the Worker.
 
+Both environments are private app routes: set the `ORBIT_PASS` secret (Sites → Secrets, or
+`sites_set_secret`) before deploying, or the Worker fails closed. The local Worker config carries
+its own throwaway value in `wrangler.local.jsonc`.
+
 ## Tested
 
 Manual end-to-end testing in a real browser (Chromium): vault creation and unlock, migration,
@@ -121,14 +145,21 @@ backup export, import of a deliberately hostile backup (no attribute or script i
 re-sanitised), sync between two independent browser profiles (initial pull, additions, deletions,
 no duplicates, matching XP), and the rate limit (429 + recovery).
 
+Automated tests (`npm test`) cover the sync path: the envelope round-trip, tampering, a wrong
+code, the API refusing plaintext and malformed envelopes, revision conflicts, a second device
+joining, the one-time migration of an older plaintext space, and the client writing no readable
+sync code to storage. They run the real Worker handler against an in-memory D1, and the real sync
+client with only the browser store and vault replaced; they are not a substitute for the manual
+browser pass above.
+
 Not verified: behaviour on a real iPhone (PWA install, iOS background suspension timing), and
 concurrent edits from two devices within the same second.
 
 ## Privacy
 
 No accounts, no analytics of its own, no third-party scripts. Data stays in the browser unless
-sync is enabled, in which case an encrypted-by-the-client snapshot is stored under your code.
-Hosting providers still see ordinary request metadata.
+sync is enabled, in which case an end-to-end encrypted snapshot is stored under your code: the
+host holds ciphertext it has no key for. Hosting providers still see ordinary request metadata.
 
 ## License
 
