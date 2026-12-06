@@ -4,7 +4,7 @@ import { getState, updateSettings, resetAll, exportPayload, importPayload, isSto
 import { APP_VERSION } from '../data.js';
 import { icon } from '../icons.js';
 import { esc, escAttr, num, toast, openConfirm, openModal, downloadJSON } from '../ui.js';
-import { encryptedBackupJSON } from '../vault.js';
+import { encryptedBackupJSON, destroyVault } from '../vault.js';
 import { lockNow } from '../autolock.js';
 import {
   getSyncCode, isSyncOn, status as syncStatus, generateCode, enableSync,
@@ -54,7 +54,7 @@ function syncRow(state) {
     <div class="list-row">
       <div class="list-info">
         <div class="list-name">Sync code</div>
-        <div class="list-desc">Keep this safe. It is the only key to your synced progress — no account, no email.</div>
+        <div class="list-desc">Keep this safe. Only devices with this code can read the synced copy, and it stays bound to this account.</div>
         <div class="code-box" id="sync-code">${esc(state.code)}</div>
       </div>
       <button class="btn btn-sm" type="button" data-sync-copy>${icon('download')} Copy</button>
@@ -141,10 +141,10 @@ export function renderSettings(root) {
         </div>
         <div class="list-row">
           <div class="list-info">
-            <div class="list-name">Sign out of this device</div>
-            <div class="list-desc">Clears the access on this device: the next time ORBIT opens here, the access password is asked again. Use it on a phone you borrowed or no longer keep.</div>
+            <div class="list-name" data-account-name>Account</div>
+            <div class="list-desc" data-account-desc>Signed in. Only this account can reach your synced copy.</div>
           </div>
-          <button class="btn btn-sm" type="button" data-gate-logout>Sign out</button>
+          <button class="btn btn-sm" type="button" data-signout>Sign out</button>
         </div>
       </div>
       <p class="group-note">The key lives in memory only. A locked ORBIT shows the unlock screen and rebuilds everything from the encrypted copy.</p>
@@ -153,7 +153,7 @@ export function renderSettings(root) {
     <section class="group">
       <h2 class="group-title">Sync</h2>
       <div class="list" data-sync-list>${syncRow(sync)}</div>
-      <p class="group-note">Optional. Without sync, everything stays on this device only. With it, your progress is also stored privately under your code — never tied to the address.</p>
+      <p class="group-note">Optional. Without sync, everything stays on this device only. With it, your progress is also stored, sealed, in your account's sync space — the server only ever holds ciphertext.</p>
     </section>
 
     <section class="group">
@@ -208,6 +208,13 @@ export function renderSettings(root) {
             <div class="list-desc">Erases every challenge, XP total and badge on this device and in sync. Cannot be undone.</div>
           </div>
           <button class="btn btn-sm btn-danger" type="button" data-reset>${icon('refresh')} Reset</button>
+        </div>
+        <div class="list-row">
+          <div class="list-info">
+            <div class="list-name">Delete my data</div>
+            <div class="list-desc">Removes your challenges from this device and your account's synced copy from the server, then signs out. Your account stays, but ORBIT is empty. Cannot be undone.</div>
+          </div>
+          <button class="btn btn-sm btn-danger" type="button" data-delete-data>Delete</button>
         </div>
       </div>
     </section>
@@ -275,16 +282,65 @@ export function renderSettings(root) {
 
   root.querySelector('[data-lock-now]')?.addEventListener('click', () => { lockNow('manual'); });
 
-  /* A form navigation, not fetch: the Worker clears the cookie and redirects to
-     the unlock page, which the browser then shows in place of the app. */
-  root.querySelector('[data-gate-logout]')?.addEventListener('click', () => {
+  /* Leaving for good. The server copy goes first: if that fails, nothing local is
+     touched, so the data is never half-deleted while a copy stays behind. */
+  root.querySelector('[data-delete-data]')?.addEventListener('click', () => {
+    openConfirm({
+      title: 'Delete all your data?',
+      body: 'Every challenge on this device and the encrypted copy under your account are erased, and you are signed out. Export a backup first if you might want any of it. This cannot be undone.',
+      confirmLabel: 'Delete everything',
+      danger: true,
+      onConfirm: async () => {
+        let response;
+        try {
+          response = await fetch('/api/account', { method: 'DELETE', credentials: 'same-origin' });
+        } catch {
+          response = null;
+        }
+        if (!response || !response.ok) {
+          toast({ title: 'Nothing was deleted', body: 'The server could not be reached. Try again when you are online.', iconName: 'info' });
+          return;
+        }
+        try { disableSync(); } catch { /* config already gone */ }
+        await destroyVault();
+        window.location.href = '/';
+      },
+    });
+  });
+
+  /* Signing out ends the session on this device: the vault is sealed first, so
+     nothing readable is left behind, then the cookie goes. Freebuff owns its
+     own sign-out route (a form navigation); an AuthKit session is cleared here
+     and the page returns to the public one. */
+  let accountProvider = 'freebuff';
+  root.querySelector('[data-signout]')?.addEventListener('click', async () => {
+    try { await lockNow('sign-out'); } catch { /* the session still ends */ }
+    if (accountProvider === 'workos') {
+      await fetch('/auth/signout', { method: 'POST', credentials: 'same-origin' })
+        .catch(() => { /* the page still leaves the app */ });
+      window.location.href = '/';
+      return;
+    }
     const form = document.createElement('form');
     form.method = 'post';
-    form.action = '/__gate/logout';
+    form.action = '/auth/freebuff/signout';
     form.hidden = true;
     document.body.appendChild(form);
     form.submit();
   });
+
+  /* Display only: the Worker decides what this device may open. */
+  fetch('/auth/session', { cache: 'no-store', credentials: 'same-origin' })
+    .then((response) => (response.ok ? response.json() : null))
+    .then((data) => {
+      const user = data && data.user;
+      if (!user || !root.isConnected) return;
+      if (user.provider) accountProvider = user.provider;
+      const name = String(user.name || user.email || 'Signed in');
+      const nameNode = root.querySelector('[data-account-name]');
+      if (nameNode) nameNode.textContent = name;
+    })
+    .catch(() => { /* the row keeps its neutral label */ });
 
   /* sync status refreshes in place, so the page does not jump while typing */
   const paintSync = () => {
