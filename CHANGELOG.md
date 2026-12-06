@@ -4,6 +4,137 @@ All notable changes to ORBIT are recorded here. The format is loosely based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] — 2026-12-06
+
+Leaving is as easy as joining, and the rules are readable before signing in.
+
+### Added
+
+- **Delete my data** (Settings → Danger zone). `DELETE /api/account` erases every sync row the
+  signed-in account owns — it needs a session and a same-origin request, and it can only ever reach
+  its own rows. The page then clears its local vault and sync code and returns to the public page.
+  The server copy goes first: if the request fails, nothing local is touched.
+- **`/privacy` and `/terms`**, public and readable without an account, linked from the landing
+  page footer. They describe what stays encrypted on the device, what reaches the server (account
+  id, name, email, the sealed sync snapshot, host logs), what is never collected (analytics, ads,
+  third-party scripts), retention, the two necessary cookies and how to delete or export everything.
+  The contact is `CONTACT_EMAIL` when set, otherwise the project's issue tracker.
+
+### Changed
+
+- The sign-in session lasts **7 days** instead of 30, so a device left behind stops being a way in
+  on its own. The master password still guards the data itself.
+
+### Notes
+
+- No per-account session revocation list was added on purpose: checking one would cost a database
+  read on every request for an app whose data is already encrypted with a password. Signing out on
+  the device, the short cookie and rotating `ORBIT_SESSION_SECRET` cover it.
+
+### Tests
+
+- `test/access.test.mjs` adds the delete flow (own rows only, `401` without a session, `403` from a
+  foreign origin) and the two public pages. 39 tests pass.
+
+## [1.5.0] — 2026-12-06
+
+Sign in without Freebuff: Google, Apple or a one-time code by email.
+
+### Added
+
+- **WorkOS AuthKit accounts** (`worker/accounts.js`). `/auth/workos/start` sends the visitor to the
+  AuthKit hosted page, where Google, Sign in with Apple and a one-time code by email are all
+  available; `/auth/workos/callback` exchanges the authorization code with **PKCE** and mints
+  ORBIT's own session: an `HttpOnly`, `Secure`, `SameSite=Lax` cookie signed with HMAC-SHA-256 over
+  the account id, name, email and a 30-day expiry. The state and the PKCE verifier live in a
+  sealed, 10-minute cookie, so a replayed or foreign callback is refused before any code is
+  exchanged, and WorkOS's access and refresh tokens are discarded on arrival.
+- **Two ways in, one account space each.** Sign in with Freebuff stays available as the option that
+  needs no other account; the landing page shows the AuthKit call to action and a Freebuff link.
+  A WorkOS account and a Freebuff account never share a sync row (the ids are namespaced).
+- **`GET /auth/session`** returns the signed-in name, email and provider for the Settings account
+  row; **`POST /auth/signout`** clears the AuthKit session cookie.
+- Settings → Security signs out of whichever provider is active.
+
+### Changed
+
+- The Worker entry point builds both providers and needs only one of them configured to serve the
+  app; with no provider at all it still fails closed with `503`.
+- The landing page copy now describes the three ways to sign in and states that ORBIT never sees
+  the provider password.
+
+### Configuration
+
+- `WORKOS_CLIENT_ID` and `ORBIT_SESSION_SECRET` are new, both optional. Without them the AuthKit
+  button is hidden and nothing else changes. README → *Adding Google, Apple and email sign-in* has
+  the redirect URIs and provider steps.
+
+### Tests
+
+- `test/accounts.test.mjs` (10 tests): the start redirect with its PKCE challenge and sealed state
+  cookie, the callback exchange and the session it mints, a foreign state, a callback without the
+  pending cookie, a tampered and a foreign-signed session, the account row, sign-out, two AuthKit
+  accounts in separate sync spaces, and a deployment without AuthKit. 36 tests pass.
+
+## [1.4.1] — 2026-12-06
+
+A public introduction in front of the sign-in.
+
+### Added
+
+- **Landing page for signed-out visitors.** Instead of a bare sign-in card, `/` now opens with a
+  short presentation: what ORBIT is (define your own challenges, earn XP for finishing them,
+  levels, milestones and one long-term reward), what you get (challenges and XP, statistics,
+  milestones), and a *Privacy & encryption* section — your own account space, AES-256-GCM in the
+  vault under a PBKDF2-SHA-256 key that stays in memory, sync storing an envelope the server has no
+  key for, and no tracking, ads or third-party scripts. The sign-in button is in the hero and in the
+  header, and the page is plain HTML and CSS with no script.
+
+### Tests
+
+- `test/access.test.mjs` also asserts the introduction renders the privacy explanation (AES-256-GCM,
+  PBKDF2) before any session.
+
+## [1.4.0] — 2026-12-06
+
+Public release: real accounts instead of one shared password.
+
+### Added
+
+- **Sign in with Freebuff.** The app is open to anyone with a Freebuff account (Google, GitHub or
+  Apple through Freebuff) and every person gets their own space. The Worker wraps its handler with
+  `@freebuff/auth`: it serves `/auth/freebuff/{signin,callback,signout,session}`, keeps the session
+  fresh, and exposes the verified visitor to the request handler. No client secret or session
+  secret lives in this project, and the client ID and origin are public configuration injected on
+  deploy; a missing client ID fails closed with `503`.
+- **Per-account sync.** A stored snapshot is now addressed by the signed-in account *and* by the
+  hash of the sync code (`orbit-sync-row-v1:`), so the same code in two accounts is two unrelated
+  records. `owner_id` is a new column on `orbit_sync`; a row written before accounts existed is
+  adopted by the first signed-in device that presents its code, so already-synced progress is not
+  lost and the API never lists one account's rows to another.
+- **Same-origin check** on `/api/sync` (`isSameOriginRequest`), on top of the session check, so a
+  page on another origin cannot drive a write.
+- **Sign out** in Settings → Security now seals the vault and posts to `/auth/freebuff/signout`;
+  the row also shows the signed-in account name when Freebuff provides one.
+
+### Changed
+
+- The access gate is gone: no `ORBIT_PASS` secret, no `orbit_gate` cookie, no `/__gate` routes.
+  Signed-out navigations get a small sign-in page and every other request answers `401`.
+- `npm run build` now also bundles the Worker and its dependency with esbuild into
+  `dist-worker/index.js`, which is what `sites.manifest.json` deploys (the deploy manifest does not
+  build source).
+- The local Worker config carries the public *development* client for `localhost:8787` and sets
+  `run_worker_first`, so the asset layer cannot serve `index.html` before the session check.
+
+### Tests
+
+- `test/gate.test.mjs` is replaced by `test/access.test.mjs`: sign-in page without a session,
+  `401` for assets and the API, `403` for a foreign origin, two accounts isolated with the same
+  code, adoption of a pre-account record, and `405` outside `POST`.
+- The sync client and API suites now sign in through a stand-in session (`test/support/auth.mjs`)
+  and assert the account-scoped record key. 26 tests pass.
+
 ## [1.3.0] — 2026-12-05
 
 Lock a device that was already unlocked.
