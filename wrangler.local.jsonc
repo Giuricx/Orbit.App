@@ -1,16 +1,22 @@
 {
   // Local-only preview of the ORBIT worker (assets + sync API with a local D1).
+  // The values below are the public *development* client for localhost: they
+  // are not secrets, and production gets its own injected on deploy.
   "name": "orbit-local",
   "main": "worker/index.js",
   "compatibility_date": "2025-09-01",
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "not_found_handling": "single-page-application"
+    "not_found_handling": "single-page-application",
+    // The Worker decides who sees the shell: never let the asset layer answer
+    // index.html (or any asset) before the session check runs.
+    "run_worker_first": true
   },
-  // Local-only passphrase for the access gate (never the real one).
   "vars": {
-    "ORBIT_PASS": "local-only-test-pass"
+    "FREEBUFF_CLIENT_ID": "9cde6caf-c879-49b8-aad7-0b86258a130a",
+    "FREEBUFF_ISSUER": "https://freebuff.com/oidc",
+    "APP_ORIGIN": "http://localhost:8787"
   },
   "d1_databases": [
     {
