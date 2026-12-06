@@ -1,15 +1,18 @@
 /* In-memory stand-in for the D1 binding. It implements exactly the statements
-   worker/index.js runs, so the real handler is exercised without a database. */
+   worker/app.js runs, so the real handler is exercised without a database.
 
-import worker from '../../worker/index.js';
-import { TEST_PASS, gateCookie } from './gate.mjs';
+   A record is addressed by (owner, code): the Worker hashes the signed-in
+   account together with the code, so the same code in two accounts is two
+   different rows. */
+
+import { testApp, APP_ORIGIN } from './auth.mjs';
 
 export function fakeD1() {
   const syncRows = new Map();
   const rateRows = new Map();
 
   function run(sql, args) {
-    if (/CREATE TABLE/i.test(sql)) return { success: true };
+    if (/CREATE TABLE|ALTER TABLE/i.test(sql)) return { success: true };
     if (/INSERT INTO orbit_sync_rate/i.test(sql)) {
       const [key, windowStart] = args;
       const row = rateRows.get(key);
@@ -22,13 +25,27 @@ export function fakeD1() {
       for (const [key, row] of rateRows) if (row.window_start < args[0]) rateRows.delete(key);
       return { success: true };
     }
+    if (/UPDATE orbit_sync SET code_hash/i.test(sql)) {
+      const [scoped, owner, key] = args;
+      const row = syncRows.get(key);
+      if (row && (row.owner_id ?? null) === null) {
+        syncRows.delete(key);
+        syncRows.set(scoped, { ...row, owner_id: owner });
+      }
+      return { success: true };
+    }
     if (/INSERT INTO orbit_sync/i.test(sql)) {
-      const [key, payload, rev, updatedAt, size] = args;
-      syncRows.set(key, { payload, rev, updated_at: updatedAt, size });
+      const [key, payload, rev, updatedAt, size, owner] = args;
+      syncRows.set(key, { payload, rev, updated_at: updatedAt, size, owner_id: owner });
+      return { success: true };
+    }
+    if (/DELETE FROM orbit_sync/i.test(sql) && /owner_id = \?/i.test(sql)) {
+      for (const [key, row] of syncRows) if (row.owner_id === args[0]) syncRows.delete(key);
       return { success: true };
     }
     if (/DELETE FROM orbit_sync/i.test(sql)) {
-      syncRows.delete(args[0]);
+      const row = syncRows.get(args[0]);
+      if (!/owner_id IS NULL/i.test(sql) || (row && (row.owner_id ?? null) === null)) syncRows.delete(args[0]);
       return { success: true };
     }
     throw new Error(`fake D1: unhandled run() ${sql}`);
@@ -39,6 +56,8 @@ export function fakeD1() {
     if (/FROM orbit_sync/i.test(sql)) {
       const row = syncRows.get(args[0]);
       if (!row) return null;
+      if (/owner_id IS NULL/i.test(sql) && (row.owner_id ?? null) !== null) return null;
+      if (/owner_id = \?/i.test(sql) && row.owner_id !== args[1]) return null;
       return { payload: row.payload, rev: row.rev, updated_at: row.updated_at };
     }
     throw new Error(`fake D1: unhandled first() ${sql}`);
@@ -62,20 +81,27 @@ export function fakeD1() {
 
 let ip = 0;
 
-/* One API call through the real Worker handler. */
-export async function apiCall(db, body, { ip: clientIp = `10.0.0.${++ip}` } = {}) {
-  const request = new Request('https://orbit.test/api/sync', {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'cf-connecting-ip': clientIp,
-      cookie: await gateCookie(),
-    },
-    body: JSON.stringify(body),
+/* One API call through the real request handler, signed in as `user`. Pass
+   `user: null` for an anonymous caller. */
+export async function apiCall(
+  db,
+  body,
+  { ip: clientIp = `10.0.0.${++ip}`, user = 'user-a', origin = APP_ORIGIN, method = 'POST' } = {},
+) {
+  const headers = {
+    'content-type': 'application/json',
+    'cf-connecting-ip': clientIp,
+    origin,
+  };
+  if (user) headers['x-test-user'] = user;
+  const request = new Request(`${APP_ORIGIN}/api/sync`, {
+    method,
+    headers,
+    body: method === 'POST' ? JSON.stringify(body) : undefined,
   });
-  const response = await worker.fetch(request, {
+  const response = await testApp().fetch(request, {
     DB: db,
-    ORBIT_PASS: TEST_PASS,
+    APP_ORIGIN,
     ASSETS: { fetch: () => new Response('asset') },
   });
   return { status: response.status, body: await response.json() };
@@ -105,6 +131,15 @@ export async function recordKey(code) {
   const wire = String(code).toUpperCase().replace(/[^A-Z0-9]/g, '');
   const digest = await crypto.subtle.digest(
     'SHA-256', new TextEncoder().encode(`orbit-sync-v1:${wire}`),
+  );
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/* The storage key of a record: the account and the code together. */
+export async function ownedKey(owner, code) {
+  const key = await recordKey(code);
+  const digest = await crypto.subtle.digest(
+    'SHA-256', new TextEncoder().encode(`orbit-sync-row-v1:${owner}:${key}`),
   );
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
