@@ -139,6 +139,13 @@ export function renderSettings(root) {
           </div>
           <button class="btn btn-sm" type="button" data-lock-now>Lock</button>
         </div>
+        <div class="list-row">
+          <div class="list-info">
+            <div class="list-name">Sign out of this device</div>
+            <div class="list-desc">Clears the access on this device: the next time ORBIT opens here, the access password is asked again. Use it on a phone you borrowed or no longer keep.</div>
+          </div>
+          <button class="btn btn-sm" type="button" data-gate-logout>Sign out</button>
+        </div>
       </div>
       <p class="group-note">The key lives in memory only. A locked ORBIT shows the unlock screen and rebuilds everything from the encrypted copy.</p>
     </section>
@@ -268,6 +275,17 @@ export function renderSettings(root) {
 
   root.querySelector('[data-lock-now]')?.addEventListener('click', () => { lockNow('manual'); });
 
+  /* A form navigation, not fetch: the Worker clears the cookie and redirects to
+     the unlock page, which the browser then shows in place of the app. */
+  root.querySelector('[data-gate-logout]')?.addEventListener('click', () => {
+    const form = document.createElement('form');
+    form.method = 'post';
+    form.action = '/__gate/logout';
+    form.hidden = true;
+    document.body.appendChild(form);
+    form.submit();
+  });
+
   /* sync status refreshes in place, so the page does not jump while typing */
   const paintSync = () => {
     const next = syncStatus();
@@ -310,7 +328,15 @@ export function renderSettings(root) {
           } catch (err) {
             button.disabled = false;
             button.textContent = 'Try again';
-            toast({ title: 'Could not turn on sync', body: (err && err.reason) === 'invalid_code_format' ? 'That code is not valid.' : 'Check your connection and try again.', iconName: 'info' });
+            const reason = err && err.reason;
+            toast({
+              title: 'Could not turn on sync',
+              body: reason === 'invalid_code_format' ? 'That code is not valid.'
+                : reason === 'wrong_code' ? 'That code cannot open this sync space.'
+                  : reason === 'unencrypted_payload' ? 'Reload the page, then try again.'
+                    : 'Check your connection and try again.',
+              iconName: 'info',
+            });
           }
         });
       },
@@ -346,7 +372,8 @@ export function renderSettings(root) {
               title: 'Could not connect',
               body: reason === 'empty' ? 'No progress found for that code. Check it and try again.'
                 : reason === 'invalid_code_format' ? 'That code looks incomplete.'
-                  : 'Check your connection and try again.',
+                  : reason === 'wrong_code' ? 'That code cannot open this sync space. Check it and try again.'
+                    : 'Check your connection and try again.',
               iconName: 'info',
             });
           }
