@@ -357,6 +357,19 @@ export async function lockVault() {
   return true;
 }
 
+/* Leaving for good: the encrypted record is removed from this device, not just
+   locked. Nothing of the app survives, so the next visit starts at setup. */
+export async function destroyVault() {
+  await flushVaultWrites();
+  sessionKey = null;
+  sessionSalt = '';
+  sessionIterations = 0;
+  sessionCreatedAt = '';
+  cached = null;
+  try { await idbDelete(RECORD_ID); } catch { /* nothing left to remove */ }
+  try { localStorage.clear(); } catch { /* storage blocked: nothing to clear */ }
+}
+
 /* ------------------------------ small secrets ------------------------------ */
 
 /* Some session secrets (the sync code) are kept on disk too. They are sealed
