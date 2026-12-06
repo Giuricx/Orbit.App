@@ -1,8 +1,23 @@
 /* ORBIT — static asset worker plus the optional cross-device sync API.
-   The app itself is fully client-side; sync is an opt-in key/value snapshot
-   store backed by D1, reachable from any device with the sync code. */
 
-const MAX_PAYLOAD_BYTES = 300000;
+   The whole app sits behind a private access gate: every request, assets and
+   sync alike, needs the cookie issued after the passphrase is entered. The
+   passphrase lives only in the ORBIT_PASS Worker secret — never in this file,
+   never in the assets — and the cookie holds its SHA-256, not the text.
+   The app itself is fully client-side; sync is an opt-in key/value snapshot
+   store backed by D1, reachable from any device with the sync code.
+
+   The snapshot is sealed on the device (AES-256-GCM, key derived from the code)
+   before it is sent, and the record is addressed by an id derived from the code.
+   So this Worker stores and returns an opaque envelope: it has no key, and the
+   raw sync code is never part of a request. All it can check is that the
+   envelope has the expected shape. */
+
+/* The limit applies to the stored text. A sealed envelope is base64, so this is
+   roughly 330 KB of readable data — the ceiling the client asks for. */
+const MAX_PAYLOAD_BYTES = 460000;
+const MIN_ENVELOPE_ITERATIONS = 210000;
+const MAX_ENVELOPE_ITERATIONS = 600000;
 
 /* Simple fixed-window rate limit on the sync API, stored in D1 so it holds
    across isolates and colo restarts. Normal use is a couple of requests per
@@ -76,6 +91,24 @@ function normalizeCode(value) {
   const raw = String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (raw.length < 12 || raw.length > 64) return '';
   return raw;
+}
+
+/* The shape js/sync-crypto.js produces. Everything here is public structure:
+   salt, IV and ciphertext. Nothing in it is readable without the code. */
+function isEnvelope(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  if (Number(value.v) !== 1 || value.kind !== 'sync') return false;
+  const kdf = value.kdf;
+  const cipher = value.cipher;
+  if (!kdf || kdf.name !== 'PBKDF2' || kdf.hash !== 'SHA-256') return false;
+  const iterations = Number(kdf.iterations);
+  if (!Number.isInteger(iterations)) return false;
+  if (iterations < MIN_ENVELOPE_ITERATIONS || iterations > MAX_ENVELOPE_ITERATIONS) return false;
+  if (typeof kdf.salt !== 'string' || !/^[A-Za-z0-9+/]{20,}={0,2}$/.test(kdf.salt)) return false;
+  if (!cipher || cipher.name !== 'AES-GCM') return false;
+  if (typeof cipher.iv !== 'string' || !/^[A-Za-z0-9+/]{16}={0,2}$/.test(cipher.iv)) return false;
+  if (typeof value.data !== 'string') return false;
+  return /^[A-Za-z0-9+/]+={0,2}$/.test(value.data) && value.data.length >= 24;
 }
 
 async function codeHash(code) {
@@ -194,6 +227,8 @@ async function handleSync(request, env, url) {
   const action = body.action;
 
   if (action === 'pull') {
+    /* A record written before payload encryption is returned as it is, so the
+       client can read it once and replace it with a sealed copy. */
     const row = await env.DB
       .prepare('SELECT payload, rev, updated_at FROM orbit_sync WHERE code_hash = ?')
       .bind(key)
@@ -206,8 +241,10 @@ async function handleSync(request, env, url) {
 
   if (action === 'push') {
     const payload = body.payload;
-    if (!payload || typeof payload !== 'object' || !Array.isArray(payload.challenges)) {
-      return json({ ok: false, error: 'invalid_payload' }, 400);
+    /* Only sealed envelopes are writable: the API can never be used to store a
+       readable snapshot. Older clients are refused and keep their local copy. */
+    if (!isEnvelope(payload)) {
+      return json({ ok: false, error: 'unencrypted_payload' }, 400);
     }
     const text = JSON.stringify(payload);
     const size = new TextEncoder().encode(text).length;
@@ -250,9 +287,241 @@ async function handleSync(request, env, url) {
   return json({ ok: false, error: 'unknown_action' }, 400);
 }
 
+/* ---------------------------- access gate ----------------------------
+   A personal app on a public hostname still has a public URL. Nothing is
+   served until the visitor proves they know the passphrase: no HTML, no JS,
+   no icons, and the sync API answers 401 as well. */
+
+const GATE_COOKIE = 'orbit_gate';
+const GATE_PATH = '/__gate';
+const GATE_LOGOUT_PATH = '/__gate/logout';
+const GATE_MAX_AGE = 60 * 60 * 24 * 365;
+const GATE_ATTEMPT_WINDOW_MS = 60000;
+const GATE_ATTEMPT_LIMIT = 10;
+const gateAttempts = new Map();
+
+function clientIp(request) {
+  return request.headers.get('cf-connecting-ip')
+    || (request.headers.get('x-forwarded-for') || '').split(',')[0].trim()
+    || 'unknown';
+}
+
+/* The cookie value is a one-way derivative of the passphrase, so the secret
+   itself is never written to a device. Length checks keep the compare cheap. */
+async function gateToken(pass) {
+  return sha256(`orbit-gate-v1:${pass}`);
+}
+
+function readCookie(request, name) {
+  const header = request.headers.get('cookie') || '';
+  for (const part of header.split(';')) {
+    const index = part.indexOf('=');
+    if (index < 0) continue;
+    if (part.slice(0, index).trim() !== name) continue;
+    return part.slice(index + 1).trim();
+  }
+  return '';
+}
+
+function sameText(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+async function isUnlocked(request, pass) {
+  const token = readCookie(request, GATE_COOKIE);
+  if (!token) return false;
+  return sameText(token, await gateToken(pass));
+}
+
+/* Only same-origin paths, so the redirect after unlocking cannot be aimed
+   somewhere else. */
+function safeNext(value) {
+  const text = String(value || '');
+  if (!text.startsWith('/') || text.startsWith('//')) return '/';
+  return text;
+}
+
+function escapeAttribute(value) {
+  return String(value).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+function gatePage(next, message) {
+  const error = message ? `<p class="error" role="alert">${message}</p>` : '';
+  return `<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#0b0d10">
+<title>ORBIT — accesso</title>
+<style>
+  *,*::before,*::after{box-sizing:border-box}
+  html{color-scheme:dark}
+  body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:24px;background:#0b0d10;color:#e8ecf1;
+       font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif}
+  .card{width:100%;max-width:360px;padding:28px 24px 24px;border-radius:18px;background:#14181d;
+        border:1px solid #232a33;box-shadow:0 20px 50px rgba(0,0,0,.45)}
+  .brand{margin:0 0 6px;font-size:12px;letter-spacing:.3em;text-transform:uppercase;color:#7f8c9c}
+  h1{margin:0 0 20px;font-size:21px;font-weight:600;letter-spacing:-.01em}
+  label{display:block;margin-bottom:6px;font-size:13px;color:#9aa7b6}
+  input{width:100%;padding:12px 13px;border-radius:11px;border:1px solid #2b3440;background:#0d1116;
+        color:#e8ecf1;font:inherit}
+  input:focus{outline:2px solid #3b82f6;outline-offset:1px;border-color:#3b82f6}
+  button{width:100%;margin-top:14px;padding:12px 14px;border:0;border-radius:11px;background:#3b82f6;
+         color:#fff;font:inherit;font-weight:600;cursor:pointer}
+  button:active{transform:translateY(1px)}
+  .error{margin:14px 0 0;padding:10px 12px;border-radius:10px;background:rgba(239,68,68,.12);
+         border:1px solid rgba(239,68,68,.35);color:#fca5a5;font-size:13px}
+  .hint{margin:18px 0 0;font-size:12px;color:#6b7785}
+</style>
+</head>
+<body>
+<main class="card">
+  <p class="brand">ORBIT</p>
+  <h1>Solo per te</h1>
+  <form method="post" action="${GATE_PATH}">
+    <input type="hidden" name="next" value="${escapeAttribute(next)}">
+    <label for="pass">Password di accesso</label>
+    <input id="pass" name="pass" type="password" autocomplete="current-password" required autofocus>
+    <button type="submit">Entra</button>
+  </form>
+  ${error}
+  <p class="hint">Questo spazio è privato: senza la password non si apre.</p>
+</main>
+</body>
+</html>`;
+}
+
+function gateHtml(html, status) {
+  return new Response(html, {
+    status,
+    headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+function gateThrottle(ip) {
+  const now = Date.now();
+  const entry = gateAttempts.get(ip);
+  if (!entry || now - entry.start > GATE_ATTEMPT_WINDOW_MS) return 0;
+  if (entry.count < GATE_ATTEMPT_LIMIT) return 0;
+  return Math.max(1, Math.ceil((entry.start + GATE_ATTEMPT_WINDOW_MS - now) / 1000));
+}
+
+function gateFail(ip) {
+  const now = Date.now();
+  const entry = gateAttempts.get(ip);
+  if (!entry || now - entry.start > GATE_ATTEMPT_WINDOW_MS) {
+    gateAttempts.set(ip, { start: now, count: 1 });
+    return;
+  }
+  entry.count += 1;
+  /* The map only needs to hold the current window for recent visitors. */
+  if (gateAttempts.size > 5000) gateAttempts.clear();
+}
+
+/* Signing out drops the cookie on the server, so the device has to enter the
+   passphrase again on its next visit. POST only: a link on another site cannot
+   lock a device out of the app. */
+function handleLogout(request) {
+  if (request.method !== 'POST') {
+    return new Response('Method not allowed', {
+      status: 405,
+      headers: {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'no-store',
+        allow: 'POST',
+      },
+    });
+  }
+  const response = new Response(null, {
+    status: 303,
+    headers: { location: '/', 'cache-control': 'no-store' },
+  });
+  response.headers.set(
+    'set-cookie',
+    `${GATE_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`,
+  );
+  return response;
+}
+
+async function handleGate(request, env, pass) {
+  if (request.method === 'GET' || request.method === 'HEAD') {
+    const url = new URL(request.url);
+    return gateHtml(gatePage(safeNext(url.searchParams.get('next')), ''), 200);
+  }
+  if (request.method !== 'POST') return gateHtml(gatePage('/', 'Metodo non consentito.'), 405);
+
+  const ip = clientIp(request);
+  const retryAfter = gateThrottle(ip);
+  if (retryAfter) {
+    const response = gateHtml(gatePage('/', 'Troppi tentativi: riprova tra un minuto.'), 429);
+    response.headers.set('retry-after', String(retryAfter));
+    return response;
+  }
+
+  let form = null;
+  try { form = await request.formData(); } catch { form = null; }
+  const supplied = form ? String(form.get('pass') || '') : '';
+  const next = safeNext(form ? form.get('next') : '/');
+
+  const expected = await gateToken(pass);
+  const given = supplied ? await gateToken(supplied) : '';
+  if (!given || !sameText(given, expected)) {
+    gateFail(ip);
+    return gateHtml(gatePage(next, 'Password errata.'), 401);
+  }
+
+  const response = new Response(null, { status: 303, headers: { location: next, 'cache-control': 'no-store' } });
+  response.headers.set(
+    'set-cookie',
+    `${GATE_COOKIE}=${expected}; Path=/; Max-Age=${GATE_MAX_AGE}; HttpOnly; Secure; SameSite=Lax`,
+  );
+  return response;
+}
+
+/* Nothing is served while locked: navigations get the form, everything else a
+   plain 401, so a locked site leaks neither markup nor script. */
+async function lockedResponse(request) {
+  const acceptsHtml = (request.headers.get('accept') || '').includes('text/html');
+  if (acceptsHtml) {
+    const url = new URL(request.url);
+    const next = safeNext(url.pathname + url.search);
+    return gateHtml(gatePage(next, ''), 200);
+  }
+  return new Response('Unauthorized', {
+    status: 401,
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const pass = env.ORBIT_PASS;
+
+    /* Fail closed: an unset secret must not turn a private app public. */
+    if (!pass) {
+      return new Response('ORBIT: access gate not configured', {
+        status: 503,
+        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+      });
+    }
+
+    if (url.pathname === GATE_PATH) return harden(await handleGate(request, env, pass));
+    /* Locking is always allowed, even for a visitor who is already locked out. */
+    if (url.pathname === GATE_LOGOUT_PATH) return harden(handleLogout(request));
+
+    if (!(await isUnlocked(request, pass))) {
+      if (url.pathname === '/api/sync' && request.method === 'POST') {
+        return harden(json({ ok: false, error: 'unauthorized' }, 401));
+      }
+      return harden(await lockedResponse(request));
+    }
+
     if (url.pathname === '/api/sync') return harden(await handleSync(request, env, url));
     return harden(await env.ASSETS.fetch(request));
   },
