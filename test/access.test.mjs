@@ -191,7 +191,6 @@ test('deleting needs a session and must come from this site', async () => {
 
 test('privacy and terms are readable before signing in', async () => {
   const { env, assets } = workerEnv();
-
   const privacy = await testApp().fetch(new Request(`${APP_ORIGIN}/privacy`, { headers: NAVIGATION }), env);
   const privacyHtml = await privacy.text();
   assert.equal(privacy.status, 200);
@@ -209,4 +208,40 @@ test('privacy and terms are readable before signing in', async () => {
   assert.match(landingHtml, /href="\/privacy"/);
   assert.match(landingHtml, /href="\/terms"/);
   assert.equal(assets.calls, 0);
+});
+
+test('the manifest and the icons are readable before signing in', async () => {
+  const { env, assets } = workerEnv();
+
+  const manifest = await testApp().fetch(new Request(`${APP_ORIGIN}/manifest.webmanifest`), env);
+  assert.equal(manifest.status, 200);
+  assert.equal(assets.calls, 1, 'served as a static file, not by the app');
+
+  const icon = await testApp().fetch(new Request(`${APP_ORIGIN}/icons/icon-180.png`), env);
+  assert.equal(icon.status, 200);
+  assert.equal(assets.calls, 2);
+
+  /* Reads only: the same paths cannot be used to write anything. */
+  const post = await testApp().fetch(
+    new Request(`${APP_ORIGIN}/manifest.webmanifest`, { method: 'POST' }),
+    env,
+  );
+  assert.equal(post.status, 401);
+  assert.equal(assets.calls, 2);
+
+  /* The rest of the shell is still behind the session. */
+  const appJs = await testApp().fetch(new Request(`${APP_ORIGIN}/js/app.js`), env);
+  assert.equal(appJs.status, 401);
+  assert.equal(assets.calls, 2);
+});
+
+test('the landing page can be added to the home screen', async () => {
+  const { env } = workerEnv();
+  const response = await testApp().fetch(new Request(`${APP_ORIGIN}/`, { headers: NAVIGATION }), env);
+  const html = await response.text();
+
+  assert.match(html, /rel="manifest" href="\/manifest\.webmanifest"/);
+  assert.match(html, /rel="apple-touch-icon" sizes="180x180" href="\/icons\/icon-180\.png"/);
+  assert.match(html, /name="apple-mobile-web-app-capable" content="yes"/);
+  assert.match(html, /name="apple-mobile-web-app-title" content="ORBIT"/);
 });
