@@ -4,6 +4,23 @@ All notable changes to ORBIT are recorded here. The format is loosely based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.1] — 2026-12-06
+
+ORBIT can now be installed from the page you land on, before signing in.
+
+### Fixed
+
+- **`GET /manifest.webmanifest` and `GET /icons/*` no longer need a session.** They are branding
+  files with nothing personal in them, and the browser (and the phone, when adding ORBIT to the
+  home screen) asks for them before the app shell loads. A 401 there meant Android could not offer
+  to install the app at all until the visitor had signed in. Reads only: the same paths still
+  refuse anything but `GET`/`HEAD`, and the rest of the shell stays behind the session.
+- **The public landing page is installable.** It now links the manifest and carries the Apple
+  home-screen tags (`apple-touch-icon`, `apple-mobile-web-app-*`), so "Add to Home Screen" on iOS
+  gives the ORBIT icon and a full-screen window instead of a plain bookmark with a screenshot icon.
+  The 403 seen on these files in the preview was the preview tunnel, not the Worker; it does not
+  happen on the published site.
+
 ## [1.6.0] — 2026-12-06
 
 Leaving is as easy as joining, and the rules are readable before signing in.
