@@ -30,8 +30,11 @@ password. Cross-device sync is optional and only needs a code you keep for yours
 
 - **Accounts, one space per person.** The app is public, but the shell is only served to a
   signed-in visitor: everyone else gets a public introduction page (what ORBIT is, how privacy
-  and encryption work) with the sign-in buttons, and `/js/*` answers `401`. There are two ways in,
-  and neither needs a Freebuff account:
+  and encryption work) with the sign-in buttons, and `/js/*` answers `401`. The only exceptions
+  are `GET /manifest.webmanifest` and `GET /icons/*`: they describe ORBIT itself, carry nothing
+  personal, and the browser (or a phone adding the app to its home screen) asks for them before a
+  session exists — without them the landing page cannot be installed as an app. There are two ways
+  in, and neither needs a Freebuff account:
   - **Google, Sign in with Apple or a one-time code by email**, through **WorkOS AuthKit**
     (`worker/accounts.js`). AuthKit hosts the login page and sends the codes itself, so no
     third-party script runs here and the CSP stays `script-src 'self'`. The Worker performs the
@@ -217,14 +220,17 @@ readable sync code to storage. Accounts: the AuthKit start redirect (PKCE challe
 the callback exchange, a refused foreign or missing state, a tampered or foreign-signed session
 cookie, the account row, sign-out and two AuthKit accounts reaching two sync spaces; plus a
 deployment without AuthKit offering only Freebuff; and the delete flow (own rows only, `401`
-without a session, `403` from a foreign origin) with the two public pages. They run the real request
+without a session, `403` from a foreign origin) with the two public pages; and the manifest and icons
+readable without a session while the rest of the shell still answers `401`, plus the landing page
+carrying the home-screen tags. 41 tests pass. They run the real request
 handler against an in-memory D1 and the real sync client with only the browser store and vault replaced; the WorkOS
 endpoints and the Freebuff session are stand-ins, since real tokens cannot be minted here. They
 are not a substitute for a real browser pass: a complete sign-in with a real provider was verified
 only as far as the redirect each provider returns and the signed-out responses.
 
-Not verified: behaviour on a real iPhone (PWA install, iOS background suspension timing), and
-concurrent edits from two devices within the same second.
+Not verified: behaviour on a real iPhone (the manifest, the icons and the home-screen tags answer
+correctly over HTTP, but no iPhone was used to perform an actual install), and concurrent edits
+from two devices within the same second.
 
 ## Privacy
 
